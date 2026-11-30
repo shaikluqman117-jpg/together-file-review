@@ -1,0 +1,7 @@
+node_modules
+.git
+.oj-cache
+.lovable
+.env
+dist
+.output
