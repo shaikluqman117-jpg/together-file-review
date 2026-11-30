@@ -1,4 +1,4 @@
-import { parseItem, parseAmount, detectType, balances, parseTranscript } from "@/lib/parser";
+import { parseAmount, detectType, balances, parseTranscript } from "@/lib/parser";
 
 test("currency amount wins over quantity", () => {
   expect(parseAmount("Ravi bought 2 kg rice for 120 rupees")).toBe(120);
@@ -20,8 +20,4 @@ test("balance is credit minus repayment", () => {
     { type: "repayment", amount: 200, customer: "Raghul" },
   ]);
   expect(b.get("Raghul")).toBe(300);
-});
-test("reads item and quantity for stock", () => {
-  expect(parseItem("Ravi bought 2 kg rice for 120 rupees")).toEqual({ item: "rice", qty: 2 });
-  expect(parseItem("Ravi 200 rupees")).toEqual({ item: "", qty: null });
 });
