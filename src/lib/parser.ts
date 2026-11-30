@@ -1,4 +1,4 @@
-export type TxType = "sale" | "expense" | "credit_given" | "repayment";
+export type TxType = "sale" | "expense" | "credit_given" | "repayment" | "stock_in";
 
 export interface ParsedTx {
   type: TxType | null;
@@ -6,6 +6,18 @@ export interface ParsedTx {
   customer: string;
   note: string;
   transcript: string;
+  item: string;
+  qty: number | null;
+  unit: string;
+}
+
+const UNITS = "kg|kgs|g|gm|grams?|litres?|liters?|l|ltr|ml|pcs|pieces?|packets?|packs?|dozen|bags?|bottles?|boxes?";
+
+/** "2 kg rice", "10 packets of biscuits" → item, qty, unit. */
+export function detectItem(text: string): { item: string; qty: number | null; unit: string } {
+  const m = text.toLowerCase().match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${UNITS})\\s+(?:of\\s+)?([a-z]+)`));
+  if (m) return { qty: parseFloat(m[1]!), unit: m[2]!, item: m[3]! };
+  return { item: "", qty: null, unit: "" };
 }
 
 const TAMIL_NUMS: Record<string, number> = {
@@ -33,6 +45,7 @@ export function parseAmount(text: string): number | null {
 
 export function detectType(text: string): TxType | null {
   const t = text.toLowerCase();
+  if (/(stock|restock|received|arrived|add .* to stock|purchased from|from supplier)/.test(t)) return "stock_in";
   if (/(repaid|paid back|returned|repay|settled|thirupi|kuduthutan)/.test(t)) return "repayment";
   if (/(credit|udhaar|udhar|kadan|கடன்|on loan|will pay later)/.test(t)) return "credit_given";
   if (/(expense|spent|paid for|rent|bill|salary|kharcha|selavu|செலவு)/.test(t)) return "expense";
@@ -50,9 +63,14 @@ export function detectCustomer(text: string): string {
 }
 
 export function parseTranscript(transcript: string): ParsedTx {
+  const it = detectItem(transcript);
+  // Don't mistake the quantity for the amount when no money is mentioned.
+  const hasMoney = /(₹|rs\b|rs\.|rupee|inr|ரூபாய்)/i.test(transcript);
+  const amount = it.qty !== null && !hasMoney ? null : parseAmount(transcript);
   return {
+    ...it,
     type: detectType(transcript),
-    amount: parseAmount(transcript),
+    amount,
     customer: detectCustomer(transcript),
     note: transcript.trim(),
     transcript,
@@ -75,6 +93,17 @@ export const TYPE_LABEL: Record<TxType, string> = {
   expense: "Expense",
   credit_given: "Credit given",
   repayment: "Repayment",
+  stock_in: "Stock added",
 };
 
 export const inr = (n: number) => "₹" + n.toLocaleString("en-IN");
+
+/** Spoken read-back so the shopkeeper can cross-check the entry. */
+export function readBack(p: Pick<ParsedTx, "type" | "amount" | "customer" | "item" | "qty" | "unit">): string {
+  const parts: string[] = [];
+  parts.push(p.type ? TYPE_LABEL[p.type] : "Type not clear");
+  if (p.qty && p.item) parts.push(`${p.qty} ${p.unit} ${p.item}`);
+  if (p.amount) parts.push(`${p.amount} rupees`);
+  if (p.customer) parts.push(`for ${p.customer}`);
+  return parts.join(", ") + ". Is this correct?";
+}

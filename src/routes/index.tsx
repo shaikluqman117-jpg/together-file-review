@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Trash2, FileText, Share2, Sparkles, Printer } from "lucide-react";
-import { parseTranscript, balances, TYPE_LABEL, inr, type TxType, type ParsedTx } from "@/lib/parser";
-import { useTransactions, nextInvoiceNo, type Tx } from "@/lib/store";
+import { Mic, MicOff, Trash2, FileText, Share2, Sparkles, Printer, Volume2, Package, Plus, Minus } from "lucide-react";
+import { parseTranscript, balances, TYPE_LABEL, inr, readBack, type TxType, type ParsedTx } from "@/lib/parser";
+import { useTransactions, nextInvoiceNo, useStock, adjustStock, type Tx } from "@/lib/store";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -14,7 +14,7 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-const TYPES: TxType[] = ["sale", "expense", "credit_given", "repayment"];
+const TYPES: TxType[] = ["sale", "expense", "credit_given", "repayment", "stock_in"];
 
 function Index() {
   const { txs, save } = useTransactions();
@@ -24,17 +24,59 @@ function Index() {
   const [review, setReview] = useState<ParsedTx | null>(null);
   const [invoice, setInvoice] = useState<Tx | null>(null);
   const recRef = useRef<any>(null);
+  const { stock, saveStock } = useStock();
+  const [micError, setMicError] = useState("");
+  const [newItem, setNewItem] = useState({ name: "", qty: "", unit: "kg" });
+
+  const speak = (msg: string) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(msg);
+    u.lang = lang;
+    window.speechSynthesis.speak(u);
+  };
+
+  const openReview = (t: string) => {
+    const p = parseTranscript(t);
+    setReview(p);
+    speak(readBack(p));
+  };
 
   useEffect(() => () => recRef.current?.stop(), []);
 
-  const startMic = () => {
+  const startMic = async () => {
+    setMicError("");
     const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
-    if (!SR) { alert("Voice input needs Chrome. You can type or use Wispr Flow instead."); return; }
+    if (!SR) { setMicError("This browser has no voice input. Please open the app in Google Chrome, or type below."); return; }
+    try {
+      // Ask for microphone permission first so the browser shows its prompt.
+      const s = await navigator.mediaDevices?.getUserMedia({ audio: true });
+      s?.getTracks().forEach((t) => t.stop());
+    } catch {
+      setMicError("Microphone is blocked. Allow microphone access in the address bar, or open the app in its own tab (the editor preview can block it).");
+      return;
+    }
     const rec = new SR();
-    rec.lang = lang; rec.interimResults = true; rec.continuous = false;
-    rec.onresult = (e: any) => setText(Array.from(e.results).map((r: any) => r[0].transcript).join(" "));
-    rec.onend = () => setListening(false);
-    rec.start(); recRef.current = rec; setListening(true);
+    rec.lang = lang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+    let finalText = "";
+    rec.onresult = (e: any) => {
+      const all = Array.from(e.results as ArrayLike<any>).map((r: any) => r[0].transcript).join(" ").trim();
+      setText(all);
+      if (e.results[e.results.length - 1].isFinal) finalText = all;
+    };
+    rec.onerror = (e: any) => {
+      const msg: Record<string, string> = {
+        "not-allowed": "Microphone permission denied. Allow it in the address bar and try again.",
+        "no-speech": "I didn't hear anything. Tap the mic and speak clearly.",
+        network: "Voice needs an internet connection. Check your connection and try again.",
+        "audio-capture": "No microphone found on this device.",
+      };
+      setMicError(msg[e.error] ?? "Voice input stopped. Please try again.");
+      setListening(false);
+    };
+    rec.onend = () => { setListening(false); if (finalText) openReview(finalText); };
+    try { rec.start(); recRef.current = rec; setListening(true); }
+    catch { setMicError("Couldn't start the microphone. Please try again."); }
   };
 
   const real = txs.filter((t) => !t.demo);
@@ -42,13 +84,19 @@ function Index() {
   const owed = [...balances(txs)].filter(([, v]) => v > 0);
 
   const confirm = () => {
-    if (!review?.type || !review.amount) return;
+    if (!review?.type) return;
+    const qtyOnly = review.type === "stock_in";
+    if (!qtyOnly && !review.amount) return;
+    if (review.item && review.qty) {
+      const d = review.type === "stock_in" ? review.qty : review.type === "sale" || review.type === "credit_given" ? -review.qty : 0;
+      if (d) saveStock(adjustStock(stock, review.item, d, review.unit || "pcs"));
+    }
     const tx: Tx = {
-      id: crypto.randomUUID(), type: review.type, amount: review.amount,
+      id: crypto.randomUUID(), type: review.type, amount: review.amount ?? 0,
       customer: review.customer.trim(), note: review.note, date: new Date().toISOString(),
       invoiceNo: review.type === "sale" ? nextInvoiceNo(txs) : undefined,
     } as Tx;
-    save([tx, ...txs]); setReview(null); setText("");
+    save([tx, ...txs]); setReview(null); setText(""); speak("Saved");
   };
 
   const loadDemo = () => {
@@ -102,13 +150,14 @@ function Index() {
             {listening ? <MicOff className="h-12 w-12" /> : <Mic className="h-12 w-12" />}
           </button>
           <p className="mt-3 text-sm text-muted-foreground">
-            {listening ? "Listening…" : "Tap and say: “Ravi bought 2 kg rice for 120 rupees”"}
+            {listening ? "Listening… speak now" : "Tap and say: “Ravi bought 2 kg rice for 120 rupees”"}
           </p>
+          {micError && <p role="alert" className="mx-auto mt-2 max-w-md rounded-lg bg-destructive/10 p-2 text-sm text-destructive">{micError}</p>}
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3}
             placeholder="Or type / dictate with Wispr Flow here…"
             className="mt-5 w-full rounded-xl border border-input bg-background p-3 text-base outline-hidden focus:ring-3 focus:ring-ring" />
           <div className="mt-3 flex flex-wrap justify-center gap-2">
-            <button disabled={!text.trim()} onClick={() => setReview(parseTranscript(text))}
+            <button disabled={!text.trim()} onClick={() => openReview(text)}
               className="rounded-lg bg-primary px-5 py-2 font-medium text-primary-foreground disabled:opacity-40">Review entry</button>
             {txs.length === 0 && (
               <button onClick={loadDemo} className="inline-flex items-center gap-1 rounded-lg border border-border px-4 py-2 text-sm">
@@ -120,7 +169,11 @@ function Index() {
 
         {review && (
           <section className="rounded-2xl border-2 border-accent-strong bg-card p-6">
-            <h2 className="font-display text-lg font-bold">Review before saving</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold">Review before saving</h2>
+              <button onClick={() => speak(readBack(review))} className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1 text-sm"><Volume2 className="h-4 w-4" />Read back</button>
+            </div>
+            <p className="mt-2 rounded-lg bg-muted p-2 text-sm font-medium">I understood: {readBack(review)}</p>
             <p className="mt-1 text-sm italic text-muted-foreground">“{review.transcript}”</p>
             {!review.type && <p className="mt-2 text-sm text-destructive">Is this a sale, expense, credit or repayment? Please choose.</p>}
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
@@ -139,9 +192,21 @@ function Index() {
                 <input value={review.customer} onChange={(e) => setReview({ ...review, customer: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
               </label>
+              <label className="text-sm">Item
+                <input value={review.item} onChange={(e) => setReview({ ...review, item: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+              </label>
+              <label className="text-sm">Quantity
+                <input type="number" value={review.qty ?? ""} onChange={(e) => setReview({ ...review, qty: Number(e.target.value) || null })}
+                  className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+              </label>
+              <label className="text-sm">Unit
+                <input value={review.unit} onChange={(e) => setReview({ ...review, unit: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+              </label>
             </div>
             <div className="mt-4 flex gap-2">
-              <button disabled={!review.type || !review.amount} onClick={confirm}
+              <button disabled={!review.type || (review.type !== "stock_in" && !review.amount) || (review.type === "stock_in" && (!review.item || !review.qty))} onClick={confirm}
                 className="rounded-lg bg-primary px-5 py-2 font-medium text-primary-foreground disabled:opacity-40">Confirm & Save</button>
               <button onClick={() => setReview(null)} className="rounded-lg border border-border px-4 py-2">Cancel</button>
             </div>
@@ -180,6 +245,35 @@ function Index() {
             )}
           </section>
         </div>
+
+        <section>
+          <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold"><Package className="h-5 w-5" />Stock list</h2>
+          <p className="mb-3 text-sm text-muted-foreground">Say “Add 10 kg rice to stock”. Sales reduce stock automatically.</p>
+          <form className="mb-3 grid grid-cols-[minmax(0,1fr)_5rem_5rem_auto] gap-2"
+            onSubmit={(e) => { e.preventDefault(); const q = Number(newItem.qty); if (!newItem.name.trim() || !q) return; saveStock(adjustStock(stock, newItem.name, q, newItem.unit)); setNewItem({ name: "", qty: "", unit: newItem.unit }); }}>
+            <input aria-label="Item name" placeholder="Item (e.g. rice)" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} className="min-w-0 rounded-lg border border-input bg-background p-2" />
+            <input aria-label="Quantity" type="number" placeholder="Qty" value={newItem.qty} onChange={(e) => setNewItem({ ...newItem, qty: e.target.value })} className="rounded-lg border border-input bg-background p-2" />
+            <input aria-label="Unit" value={newItem.unit} onChange={(e) => setNewItem({ ...newItem, unit: e.target.value })} className="rounded-lg border border-input bg-background p-2" />
+            <button className="rounded-lg bg-primary px-3 text-primary-foreground">Add</button>
+          </form>
+          {stock.length === 0 ? <p className="text-sm text-muted-foreground">No stock yet.</p> : (
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {stock.map((it) => (
+                <li key={it.name} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border bg-card p-3 ${it.qty <= 5 ? "border-destructive" : "border-border"}`}>
+                  <div className="min-w-0">
+                    <p className="truncate font-medium capitalize">{it.name}</p>
+                    <p className={`text-sm ${it.qty <= 5 ? "text-destructive" : "text-muted-foreground"}`}>{it.qty} {it.unit}{it.qty <= 5 && " · low stock"}</p>
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <button aria-label={`Less ${it.name}`} onClick={() => saveStock(adjustStock(stock, it.name, -1, it.unit))} className="rounded border border-border p-1"><Minus className="h-4 w-4" /></button>
+                    <button aria-label={`More ${it.name}`} onClick={() => saveStock(adjustStock(stock, it.name, 1, it.unit))} className="rounded border border-border p-1"><Plus className="h-4 w-4" /></button>
+                    <button aria-label={`Remove ${it.name}`} onClick={() => saveStock(stock.filter((x) => x.name !== it.name))} className="rounded p-1"><Trash2 className="h-4 w-4 text-muted-foreground" /></button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </main>
 
       {invoice && (

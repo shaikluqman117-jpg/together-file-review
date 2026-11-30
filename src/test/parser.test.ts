@@ -21,3 +21,17 @@ test("balance is credit minus repayment", () => {
   ]);
   expect(b.get("Raghul")).toBe(300);
 });
+import { detectItem } from "@/lib/parser";
+test("item and quantity", () => {
+  expect(detectItem("Ravi bought 2 kg rice for 120 rupees")).toEqual({ qty: 2, unit: "kg", item: "rice" });
+});
+test("stock in without money keeps amount empty", () => {
+  const p = parseTranscript("Add 10 packets of biscuits to stock");
+  expect(p).toMatchObject({ type: "stock_in", qty: 10, item: "biscuits", amount: null });
+});
+import { adjustStock } from "@/lib/store";
+test("sale reduces stock, stock_in adds", () => {
+  let s = adjustStock([], "Rice", 10, "kg");
+  s = adjustStock(s, "rice", -2, "kg");
+  expect(s).toEqual([{ name: "rice", qty: 8, unit: "kg" }]);
+});

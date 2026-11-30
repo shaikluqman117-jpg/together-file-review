@@ -28,3 +28,24 @@ export function nextInvoiceNo(txs: Tx[]) {
   const n = txs.filter((t) => t.invoiceNo?.includes(d)).length + 1;
   return `INV-${d}-${String(n).padStart(4, "0")}`;
 }
+
+export interface StockItem { name: string; qty: number; unit: string }
+const SKEY = "voice-vyapar-stock";
+
+export function useStock() {
+  const [stock, setStock] = useState<StockItem[]>([]);
+  useEffect(() => {
+    try { setStock(JSON.parse(localStorage.getItem(SKEY) ?? "[]")); } catch { /* empty */ }
+  }, []);
+  const saveStock = (next: StockItem[]) => { setStock(next); localStorage.setItem(SKEY, JSON.stringify(next)); };
+  return { stock, saveStock };
+}
+
+/** Add (positive) or remove (negative) quantity; creates the item if new. */
+export function adjustStock(stock: StockItem[], name: string, delta: number, unit: string): StockItem[] {
+  const key = name.trim().toLowerCase();
+  if (!key) return stock;
+  const found = stock.find((s) => s.name === key);
+  if (found) return stock.map((s) => (s.name === key ? { ...s, qty: Math.round((s.qty + delta) * 100) / 100 } : s));
+  return [...stock, { name: key, qty: delta, unit }];
+}
