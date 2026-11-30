@@ -6,6 +6,15 @@ export interface ParsedTx {
   customer: string;
   note: string;
   transcript: string;
+  item: string;
+  qty: number | null;
+}
+
+/** "2 kg rice for 120" -> { qty: 2, item: "rice" }. Ignores the currency amount. */
+export function parseItem(text: string): { item: string; qty: number | null } {
+  const m = text.toLowerCase().match(/(\d+(?:\.\d+)?)\s*(?:kg|kgs|g|gm|l|litres?|liters?|pcs|pieces?|packets?|dozen)?\s+(?:of\s+)?([a-z]{3,})/);
+  if (!m || /^(rupees?|rs|lakh|lac)$/.test(m[2]!)) return { item: "", qty: null };
+  return { item: m[2]!, qty: parseFloat(m[1]!) };
 }
 
 const TAMIL_NUMS: Record<string, number> = {
@@ -56,6 +65,7 @@ export function parseTranscript(transcript: string): ParsedTx {
     customer: detectCustomer(transcript),
     note: transcript.trim(),
     transcript,
+    ...parseItem(transcript),
   };
 }
 
