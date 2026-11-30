@@ -28,3 +28,5 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+- Keep voice-language options and browser recognition locales in `src/lib/voice-languages.ts`; Hinglish needs a distinct choice mapped to a supported browser locale.

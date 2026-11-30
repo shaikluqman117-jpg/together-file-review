@@ -4,12 +4,18 @@ import { Mic, MicOff, Trash2, FileText, Share2, Sparkles, Printer, Volume2, Pack
 import { parseTranscript, balances, TYPE_LABEL, inr, readBack, type TxType, type ParsedTx } from "@/lib/parser";
 import { useTransactions, nextInvoiceNo, useStock, adjustStock, useSettings, usePhones, type Tx } from "@/lib/store";
 import { customerHistory, detectCommand, reminderMessage, upiLink, waNumber } from "@/lib/ledger";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { VOICE_LANGUAGES, recognitionLocale, type VoiceLanguage } from "@/lib/voice-languages";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "Voice Vyapar — Speak. Record. Grow." },
-      { name: "description", content: "Voice-first bookkeeping and invoices for Indian shopkeepers in English, Tamil or Tanglish." },
+      { name: "description", content: "Voice-first bookkeeping, stock and customer ledgers for Indian shopkeepers with English, Tamil, Hindi and Hinglish voice input." },
+      { property: "og:title", content: "Voice Vyapar — Speak. Record. Grow." },
+      { property: "og:description", content: "Manage shop entries, stock and udhaar with English, Tamil, Hindi and Hinglish voice input." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
     ],
   }),
   component: Index,
@@ -19,7 +25,7 @@ const TYPES: TxType[] = ["sale", "expense", "credit_given", "repayment", "stock_
 
 function Index() {
   const { txs, save } = useTransactions();
-  const [lang, setLang] = useState<"en-IN" | "ta-IN">("en-IN");
+  const [lang, setLang] = useState<VoiceLanguage>("en-IN");
   const [listening, setListening] = useState(false);
   const [text, setText] = useState("");
   const [review, setReview] = useState<ParsedTx | null>(null);
@@ -37,7 +43,7 @@ function Index() {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(msg);
-    u.lang = lang;
+    u.lang = lang === "hinglish" ? "en-IN" : lang;
     window.speechSynthesis.speak(u);
   };
 
@@ -90,7 +96,7 @@ function Index() {
       return;
     }
     const rec = new SR();
-    rec.lang = lang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+    rec.lang = recognitionLocale(lang); rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
     let finalText = "";
     rec.onresult = (e: any) => {
       const all = Array.from(e.results as ArrayLike<any>).map((r: any) => r[0].transcript).join(" ").trim();
@@ -150,19 +156,22 @@ function Index() {
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b border-border bg-primary text-primary-foreground">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div>
             <h1 className="font-display text-2xl font-bold tracking-tight">Voice Vyapar</h1>
             <p className="text-xs opacity-80">Speak. Record. Understand. Grow.</p>
           </div>
-          <div className="flex rounded-full bg-primary-foreground/15 p-1 text-sm">
-            {(["en-IN", "ta-IN"] as const).map((l) => (
-              <button key={l} onClick={() => setLang(l)}
-                className={`rounded-full px-3 py-1 ${lang === l ? "bg-primary-foreground text-primary" : ""}`}>
-                {l === "en-IN" ? "English" : "தமிழ்"}
-              </button>
-            ))}
-          </div>
+          <Select value={lang} disabled={listening} onValueChange={(value) => {
+            const choice = VOICE_LANGUAGES.find((option) => option.id === value);
+            if (choice) setLang(choice.id);
+          }}>
+            <SelectTrigger aria-label="Voice language" className="w-36 border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {VOICE_LANGUAGES.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
       </header>
 
