@@ -35,3 +35,23 @@ test("sale reduces stock, stock_in adds", () => {
   s = adjustStock(s, "rice", -2, "kg");
   expect(s).toEqual([{ name: "rice", qty: 8, unit: "kg" }]);
 });
+import { customerHistory, detectCommand, waNumber, upiLink } from "@/lib/ledger";
+test("customer history running balance", () => {
+  const h = customerHistory([
+    { type: "credit_given", amount: 500, customer: "Raghul", date: "2026-01-01", note: "" },
+    { type: "repayment", amount: 200, customer: "raghul", date: "2026-01-02", note: "" },
+    { type: "sale", amount: 99, customer: "Ravi", date: "2026-01-02", note: "" },
+  ], "Raghul");
+  expect(h.balance).toBe(300);
+  expect(h.rows.length).toBe(2);
+});
+test("voice commands", () => {
+  expect(detectCommand("Remind Ravi")).toEqual({ kind: "remind", customer: "Ravi" });
+  expect(detectCommand("show Raghul ledger")).toEqual({ kind: "ledger", customer: "Raghul" });
+  expect(detectCommand("how much rice left")).toEqual({ kind: "stock_check", item: "rice" });
+  expect(detectCommand("Ravi bought 2 kg rice for 120 rupees")).toBeNull();
+});
+test("whatsapp number and upi link", () => {
+  expect(waNumber("98765 43210")).toBe("919876543210");
+  expect(upiLink("shop@upi", "Shop", 300)).toContain("am=300.00");
+});

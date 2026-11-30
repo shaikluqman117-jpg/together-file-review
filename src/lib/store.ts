@@ -49,3 +49,17 @@ export function adjustStock(stock: StockItem[], name: string, delta: number, uni
   if (found) return stock.map((s) => (s.name === key ? { ...s, qty: Math.round((s.qty + delta) * 100) / 100 } : s));
   return [...stock, { name: key, qty: delta, unit }];
 }
+
+function useLocal<T>(key: string, init: T) {
+  const [v, setV] = useState<T>(init);
+  useEffect(() => {
+    try { const s = localStorage.getItem(key); if (s) setV(JSON.parse(s)); } catch { /* empty */ }
+  }, [key]);
+  const save = (next: T) => { setV(next); localStorage.setItem(key, JSON.stringify(next)); };
+  return [v, save] as const;
+}
+
+export interface ShopSettings { shopName: string; upiId: string }
+export const useSettings = () => useLocal<ShopSettings>("voice-vyapar-settings", { shopName: "My Shop", upiId: "" });
+/** Customer name (lowercase) → phone number. */
+export const usePhones = () => useLocal<Record<string, string>>("voice-vyapar-phones", {});

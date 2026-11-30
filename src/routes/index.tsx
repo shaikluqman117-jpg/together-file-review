@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Trash2, FileText, Share2, Sparkles, Printer, Volume2, Package, Plus, Minus } from "lucide-react";
+import { Mic, MicOff, Trash2, FileText, Share2, Sparkles, Printer, Volume2, Package, Plus, Minus, BookOpen, MessageCircle, X } from "lucide-react";
 import { parseTranscript, balances, TYPE_LABEL, inr, readBack, type TxType, type ParsedTx } from "@/lib/parser";
-import { useTransactions, nextInvoiceNo, useStock, adjustStock, type Tx } from "@/lib/store";
+import { useTransactions, nextInvoiceNo, useStock, adjustStock, useSettings, usePhones, type Tx } from "@/lib/store";
+import { customerHistory, detectCommand, reminderMessage, upiLink, waNumber } from "@/lib/ledger";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -26,6 +27,10 @@ function Index() {
   const recRef = useRef<any>(null);
   const { stock, saveStock } = useStock();
   const [micError, setMicError] = useState("");
+  const [settings, saveSettings] = useSettings();
+  const [phones, savePhones] = usePhones();
+  const [ledgerOf, setLedgerOf] = useState<string | null>(null);
+  const [payAmt, setPayAmt] = useState("");
   const [newItem, setNewItem] = useState({ name: "", qty: "", unit: "kg" });
 
   const speak = (msg: string) => {
@@ -36,7 +41,35 @@ function Index() {
     window.speechSynthesis.speak(u);
   };
 
+  const findCustomer = (name: string) => {
+    const k = name.toLowerCase();
+    return txs.find((t) => t.customer.toLowerCase() === k)?.customer ?? null;
+  };
+
+  const sendReminder = (name: string) => {
+    const bal = customerHistory(txs, name).balance;
+    if (bal <= 0) { speak(`${name} has no pending udhaar`); return; }
+    const phone = phones[name.toLowerCase()];
+    if (!phone) { setLedgerOf(name); speak(`Please add a phone number for ${name}`); return; }
+    window.open(`https://wa.me/${waNumber(phone)}?text=${encodeURIComponent(reminderMessage(name, bal, settings.shopName, settings.upiId || undefined))}`, "_blank");
+    speak(`Reminder for ${bal} rupees ready for ${name}`);
+  };
+
   const openReview = (t: string) => {
+    const cmd = detectCommand(t);
+    if (cmd) {
+      setText("");
+      if (cmd.kind === "stock_check") {
+        const it = stock.find((s) => s.name === cmd.item);
+        speak(it ? `${it.qty} ${it.unit} ${it.name} in stock` : `${cmd.item} is not in your stock list`);
+        return;
+      }
+      const c = findCustomer(cmd.customer);
+      if (!c) { speak(`I could not find ${cmd.customer}`); return; }
+      if (cmd.kind === "ledger") { setLedgerOf(c); speak(`${c} owes ${customerHistory(txs, c).balance} rupees`); }
+      else sendReminder(c);
+      return;
+    }
     const p = parseTranscript(t);
     setReview(p);
     speak(readBack(p));
@@ -221,7 +254,7 @@ function Index() {
                 {txs.map((t) => (
                   <li key={t.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 p-3">
                     <div className="min-w-0">
-                      <p className="truncate font-medium">{t.customer || "—"} · <span className="text-muted-foreground">{TYPE_LABEL[t.type]}</span>{t.demo && <span className="ml-1 text-xs text-accent-strong">[DEMO]</span>}</p>
+                      <p className="truncate font-medium">{t.customer ? <button onClick={() => setLedgerOf(t.customer)} className="hover:underline">{t.customer}</button> : "—"} · <span className="text-muted-foreground">{TYPE_LABEL[t.type]}</span>{t.demo && <span className="ml-1 text-xs text-accent-strong">[DEMO]</span>}</p>
                       <p className="truncate text-xs text-muted-foreground">{t.note}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
@@ -235,11 +268,15 @@ function Index() {
             )}
           </section>
           <section>
-            <h2 className="mb-3 font-display text-lg font-bold">Who owes you</h2>
+            <h2 className="mb-1 font-display text-lg font-bold">Who owes you (Udhaar)</h2>
+            <p className="mb-3 text-xs text-muted-foreground">Say “Remind Ravi” or “Show Ravi ledger”. Tap a name for full history.</p>
             {owed.length === 0 ? <p className="text-sm text-muted-foreground">Nobody owes you right now.</p> : (
               <ul className="space-y-2">
                 {owed.map(([c, v]) => (
-                  <li key={c} className="flex justify-between rounded-lg border border-border bg-card p-3"><span>{c}</span><b>{inr(v)}</b></li>
+                  <li key={c} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-border bg-card p-3">
+                    <button onClick={() => setLedgerOf(c)} className="min-w-0 truncate text-left font-medium underline-offset-2 hover:underline">{c} <b className="ml-1">{inr(v)}</b></button>
+                    <button aria-label={`Remind ${c}`} onClick={() => sendReminder(c)} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-primary px-2 py-1 text-xs text-primary-foreground"><MessageCircle className="h-3 w-3" />Remind</button>
+                  </li>
                 ))}
               </ul>
             )}
@@ -248,7 +285,7 @@ function Index() {
 
         <section>
           <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold"><Package className="h-5 w-5" />Stock list</h2>
-          <p className="mb-3 text-sm text-muted-foreground">Say “Add 10 kg rice to stock”. Sales reduce stock automatically.</p>
+          <p className="mb-3 text-sm text-muted-foreground">Say “Add 10 kg rice to stock” or “How much rice left”. Sales reduce stock automatically.</p>
           <form className="mb-3 grid grid-cols-[minmax(0,1fr)_5rem_5rem_auto] gap-2"
             onSubmit={(e) => { e.preventDefault(); const q = Number(newItem.qty); if (!newItem.name.trim() || !q) return; saveStock(adjustStock(stock, newItem.name, q, newItem.unit)); setNewItem({ name: "", qty: "", unit: newItem.unit }); }}>
             <input aria-label="Item name" placeholder="Item (e.g. rice)" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} className="min-w-0 rounded-lg border border-input bg-background p-2" />
@@ -274,7 +311,62 @@ function Index() {
             </ul>
           )}
         </section>
+        <section className="rounded-xl border border-border bg-card p-4">
+          <h2 className="mb-3 font-display text-lg font-bold">Shop details for reminders</h2>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">Shop name
+              <input value={settings.shopName} onChange={(e) => saveSettings({ ...settings, shopName: e.target.value })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+            </label>
+            <label className="text-sm">Your UPI ID
+              <input placeholder="e.g. myshop@okaxis" value={settings.upiId} onChange={(e) => saveSettings({ ...settings, upiId: e.target.value.trim() })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+            </label>
+          </div>
+        </section>
       </main>
+
+      {ledgerOf && (() => {
+        const h = customerHistory(txs, ledgerOf);
+        const key = ledgerOf.toLowerCase();
+        const recordPay = () => {
+          const a = Number(payAmt); if (!a) return;
+          save([{ id: crypto.randomUUID(), type: "repayment", amount: a, customer: ledgerOf, note: `${ledgerOf} paid back ${a} rupees`, date: new Date().toISOString() }, ...txs]);
+          setPayAmt(""); speak(`Saved ${a} rupees from ${ledgerOf}`);
+        };
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 p-4" onClick={() => setLedgerOf(null)}>
+            <div role="dialog" aria-label={`${ledgerOf} ledger`} className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-card p-6 text-card-foreground" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="flex items-center gap-2 truncate font-display text-xl font-bold"><BookOpen className="h-5 w-5 shrink-0" />{ledgerOf}</h3>
+                  <p className={`text-sm ${h.balance > 0 ? "text-destructive" : "text-muted-foreground"}`}>{h.balance > 0 ? `Owes you ${inr(h.balance)}` : "No pending udhaar"}</p>
+                </div>
+                <button aria-label="Close ledger" onClick={() => setLedgerOf(null)}><X className="h-5 w-5" /></button>
+              </div>
+              <label className="mt-4 block text-sm">WhatsApp number
+                <input type="tel" placeholder="10-digit mobile" value={phones[key] ?? ""} onChange={(e) => savePhones({ ...phones, [key]: e.target.value })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+              </label>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button disabled={h.balance <= 0 || !phones[key]} onClick={() => sendReminder(ledgerOf)} className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-40"><MessageCircle className="h-4 w-4" />WhatsApp reminder</button>
+                {settings.upiId && h.balance > 0 && <a href={upiLink(settings.upiId, settings.shopName, h.balance)} className="rounded-lg border border-border px-3 py-2 text-sm">UPI pay link</a>}
+              </div>
+              {!settings.upiId && <p className="mt-2 text-xs text-muted-foreground">Add your UPI ID in “Shop details” to include a pay link.</p>}
+              <div className="mt-3 flex gap-2">
+                <input type="number" aria-label="Payment received" placeholder="Payment received ₹" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-input bg-background p-2" />
+                <button onClick={recordPay} className="rounded-lg border border-border px-3 text-sm">Record payment</button>
+              </div>
+              <h4 className="mt-5 font-medium">History</h4>
+              <ul className="mt-2 divide-y divide-border rounded-lg border border-border text-sm">
+                {h.rows.map((t, i) => (
+                  <li key={i} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 p-2">
+                    <div className="min-w-0"><p>{TYPE_LABEL[t.type]} · {new Date(t.date).toLocaleDateString("en-IN")}</p><p className="truncate text-xs text-muted-foreground">{t.note}</p></div>
+                    <div className="text-right"><p className="font-semibold">{inr(t.amount)}</p><p className="text-xs text-muted-foreground">Bal {inr(t.balance)}</p></div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        );
+      })()}
 
       {invoice && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 p-4 print:static print:bg-transparent" onClick={() => setInvoice(null)}>
