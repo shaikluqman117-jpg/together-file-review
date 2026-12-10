@@ -1,0 +1,80 @@
+CREATE TABLE public.businesses (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), owner_id uuid NOT NULL UNIQUE, shop_name text NOT NULL DEFAULT 'My Shop' CHECK(length(shop_name) BETWEEN 1 AND 200), upi_id text NOT NULL DEFAULT '' CHECK(length(upi_id)<=200), owner_phone text NOT NULL DEFAULT '' CHECK(length(owner_phone)<=30), imported_at timestamptz, created_at timestamptz NOT NULL DEFAULT now());
+GRANT SELECT ON public.businesses TO authenticated; GRANT ALL ON public.businesses TO service_role; ALTER TABLE public.businesses ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.businesses FOR SELECT TO authenticated USING(owner_id=(select auth.uid()));
+CREATE TABLE public.products (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL REFERENCES public.businesses(id), name text NOT NULL CHECK(length(name) BETWEEN 1 AND 200), qty numeric(16,2) NOT NULL DEFAULT 0 CHECK(qty>=0), unit text NOT NULL DEFAULT 'pcs' CHECK(length(unit) BETWEEN 1 AND 30), archived boolean NOT NULL DEFAULT false, UNIQUE(business_id,name));
+GRANT SELECT ON public.products TO authenticated; GRANT ALL ON public.products TO service_role; ALTER TABLE public.products ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.products FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid())));
+CREATE TABLE public.customers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL REFERENCES public.businesses(id), name text NOT NULL CHECK(length(name) BETWEEN 1 AND 200), name_key text NOT NULL, whatsapp_number text NOT NULL DEFAULT '' CHECK(length(whatsapp_number)<=30), UNIQUE(business_id,name_key));
+GRANT SELECT ON public.customers TO authenticated; GRANT ALL ON public.customers TO service_role; ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.customers FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid())));
+CREATE TABLE public.suppliers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL REFERENCES public.businesses(id), name text NOT NULL CHECK(length(name) BETWEEN 1 AND 200), phone text NOT NULL DEFAULT '' CHECK(length(phone)<=30));
+GRANT SELECT ON public.suppliers TO authenticated; GRANT ALL ON public.suppliers TO service_role; ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.suppliers FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid()))); CREATE INDEX suppliers_business_idx ON public.suppliers(business_id);
+CREATE TABLE public.transactions (id uuid NOT NULL, business_id uuid NOT NULL REFERENCES public.businesses(id), type text NOT NULL CHECK(type IN ('sale','expense','credit_given','repayment','stock_in')), amount numeric(16,2) NOT NULL CHECK(amount>=0), customer text NOT NULL DEFAULT '' CHECK(length(customer)<=200), note text NOT NULL DEFAULT '' CHECK(length(note)<=10000), date timestamptz NOT NULL DEFAULT now(), item text NOT NULL DEFAULT '', qty numeric(16,2), unit text NOT NULL DEFAULT 'pcs', stock_delta numeric(16,2) NOT NULL DEFAULT 0, deleted_at timestamptz, PRIMARY KEY(business_id,id), CHECK(type='stock_in' OR amount>0), CHECK(qty IS NULL OR qty>0));
+GRANT SELECT ON public.transactions TO authenticated; GRANT ALL ON public.transactions TO service_role; ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.transactions FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid()))); CREATE INDEX transactions_business_date_idx ON public.transactions(business_id,date DESC);
+CREATE TABLE public.invoice_counters (business_id uuid NOT NULL REFERENCES public.businesses(id), day date NOT NULL, last_number integer NOT NULL CHECK(last_number>0), PRIMARY KEY(business_id,day));
+GRANT SELECT ON public.invoice_counters TO authenticated; GRANT ALL ON public.invoice_counters TO service_role; ALTER TABLE public.invoice_counters ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.invoice_counters FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid())));
+CREATE TABLE public.invoices (business_id uuid NOT NULL, transaction_id uuid NOT NULL, invoice_no text NOT NULL, PRIMARY KEY(business_id,transaction_id), UNIQUE(business_id,invoice_no), FOREIGN KEY(business_id,transaction_id) REFERENCES public.transactions(business_id,id));
+GRANT SELECT ON public.invoices TO authenticated; GRANT ALL ON public.invoices TO service_role; ALTER TABLE public.invoices ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.invoices FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid())));
+CREATE TABLE public.stock_movements (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL REFERENCES public.businesses(id), request_id uuid NOT NULL, item text NOT NULL, delta numeric(16,2) NOT NULL, reason text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(business_id,request_id,reason));
+GRANT SELECT ON public.stock_movements TO authenticated; GRANT ALL ON public.stock_movements TO service_role; ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.stock_movements FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid()))); CREATE INDEX movements_business_date_idx ON public.stock_movements(business_id,created_at DESC);
+CREATE TABLE public.audit_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid NOT NULL REFERENCES public.businesses(id), request_id uuid NOT NULL, action text NOT NULL, details jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(business_id,request_id,action));
+GRANT SELECT ON public.audit_logs TO authenticated; GRANT ALL ON public.audit_logs TO service_role; ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY; CREATE POLICY owner_read ON public.audit_logs FOR SELECT TO authenticated USING(business_id IN (SELECT id FROM public.businesses WHERE owner_id=(select auth.uid()))); CREATE INDEX audit_business_date_idx ON public.audit_logs(business_id,created_at DESC);
+CREATE FUNCTION public.ensure_business() RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$ DECLARE b uuid; BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'Sign in required'; END IF; INSERT INTO businesses(owner_id) VALUES(auth.uid()) ON CONFLICT(owner_id) DO NOTHING; SELECT id INTO b FROM businesses WHERE owner_id=auth.uid(); RETURN b; END $$;
+REVOKE ALL ON FUNCTION public.ensure_business() FROM PUBLIC,anon; GRANT EXECUTE ON FUNCTION public.ensure_business() TO authenticated;
+CREATE FUNCTION public.ledger_mutate(p_request uuid,p_action text,p_data jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+DECLARE b uuid; t transactions%ROWTYPE; n text; u text; q numeric; d numeric:=0; a numeric; num integer; inv text; existing numeric;
+BEGIN
+SELECT id INTO b FROM businesses WHERE owner_id=auth.uid() FOR UPDATE; IF b IS NULL THEN RAISE EXCEPTION 'Sign in required'; END IF;
+IF EXISTS(SELECT 1 FROM audit_logs WHERE business_id=b AND request_id=p_request AND action=p_action) THEN RETURN jsonb_build_object('ok',true); END IF;
+IF p_action='entry' THEN
+IF EXISTS(SELECT 1 FROM transactions WHERE business_id=b AND id=p_request) THEN RETURN jsonb_build_object('ok',true); END IF;
+n:=lower(trim(coalesce(p_data->>'item',''))); u:=coalesce(nullif(trim(p_data->>'unit'),''),'pcs'); q:=nullif(p_data->>'qty','')::numeric; a:=coalesce((p_data->>'amount')::numeric,0);
+IF q IS NOT NULL AND (q<=0 OR n='') THEN RAISE EXCEPTION 'Enter a positive quantity and item'; END IF;
+IF p_data->>'type'='stock_in' AND (q IS NULL OR n='') THEN RAISE EXCEPTION 'Stock requires an item and quantity'; END IF;
+IF q IS NOT NULL THEN d:=CASE WHEN p_data->>'type'='stock_in' THEN q WHEN p_data->>'type' IN ('sale','credit_given') THEN -q ELSE 0 END; END IF;
+IF d<>0 THEN
+SELECT qty INTO existing FROM products WHERE business_id=b AND name=n;
+IF d<0 AND (existing IS NULL OR existing+d<0) THEN RAISE EXCEPTION 'Not enough stock. Add this item to stock first.'; END IF;
+IF EXISTS(SELECT 1 FROM products WHERE business_id=b AND name=n AND unit<>u) THEN RAISE EXCEPTION 'Unit must match the stock item'; END IF;
+INSERT INTO products(business_id,name,qty,unit) VALUES(b,n,d,u) ON CONFLICT(business_id,name) DO UPDATE SET qty=products.qty+d,archived=false;
+INSERT INTO stock_movements(business_id,request_id,item,delta,reason) VALUES(b,p_request,n,d,'entry');
+END IF;
+INSERT INTO transactions(id,business_id,type,amount,customer,note,item,qty,unit,stock_delta) VALUES(p_request,b,p_data->>'type',a,trim(coalesce(p_data->>'customer','')),coalesce(p_data->>'note',''),n,q,u,d);
+IF trim(coalesce(p_data->>'customer',''))<>'' THEN INSERT INTO customers(business_id,name,name_key) VALUES(b,trim(p_data->>'customer'),lower(trim(p_data->>'customer'))) ON CONFLICT(business_id,name_key) DO NOTHING; END IF;
+IF p_data->>'type'='sale' THEN INSERT INTO invoice_counters(business_id,day,last_number) VALUES(b,current_date,1) ON CONFLICT(business_id,day) DO UPDATE SET last_number=invoice_counters.last_number+1 RETURNING last_number INTO num; inv:='INV-'||to_char(current_date,'YYYYMMDD')||'-'||lpad(num::text,greatest(4,length(num::text)),'0'); INSERT INTO invoices VALUES(b,p_request,inv); END IF;
+ELSIF p_action='delete' THEN
+SELECT * INTO t FROM transactions WHERE business_id=b AND id=(p_data->>'id')::uuid; IF NOT FOUND THEN RAISE EXCEPTION 'Entry not found'; END IF;
+IF t.deleted_at IS NULL THEN
+IF t.stock_delta<>0 THEN UPDATE products SET qty=qty-t.stock_delta,archived=false WHERE business_id=b AND name=t.item; IF NOT FOUND THEN RAISE EXCEPTION 'Stock item missing; cannot reverse this entry'; END IF; INSERT INTO stock_movements(business_id,request_id,item,delta,reason) VALUES(b,p_request,t.item,-t.stock_delta,'delete'); END IF;
+UPDATE transactions SET deleted_at=now() WHERE business_id=b AND id=t.id;
+END IF;
+ELSIF p_action='stock' THEN
+n:=lower(trim(p_data->>'name')); u:=coalesce(nullif(trim(p_data->>'unit'),''),'pcs'); d:=(p_data->>'delta')::numeric;
+IF d IS NULL OR d=0 THEN RAISE EXCEPTION 'Enter a nonzero stock adjustment'; END IF;
+SELECT qty INTO existing FROM products WHERE business_id=b AND name=n; IF d<0 AND (existing IS NULL OR existing+d<0) THEN RAISE EXCEPTION 'Stock cannot be negative'; END IF;
+IF EXISTS(SELECT 1 FROM products WHERE business_id=b AND name=n AND unit<>u) THEN RAISE EXCEPTION 'Unit must match the stock item'; END IF;
+INSERT INTO products(business_id,name,qty,unit) VALUES(b,n,d,u) ON CONFLICT(business_id,name) DO UPDATE SET qty=products.qty+d,archived=false;
+INSERT INTO stock_movements(business_id,request_id,item,delta,reason) VALUES(b,p_request,n,d,'stock');
+ELSIF p_action='remove_stock' THEN UPDATE products SET archived=true WHERE business_id=b AND name=lower(trim(p_data->>'name'));
+ELSIF p_action='settings' THEN UPDATE businesses SET shop_name=trim(p_data->>'shopName'),upi_id=trim(coalesce(p_data->>'upiId','')),owner_phone=trim(coalesce(p_data->>'ownerPhone','')) WHERE id=b;
+ELSIF p_action='phone' THEN n:=trim(p_data->>'name'); INSERT INTO customers(business_id,name,name_key,whatsapp_number) VALUES(b,n,lower(n),coalesce(p_data->>'phone','')) ON CONFLICT(business_id,name_key) DO UPDATE SET whatsapp_number=excluded.whatsapp_number;
+ELSE RAISE EXCEPTION 'Unknown operation'; END IF;
+INSERT INTO audit_logs(business_id,request_id,action,details) VALUES(b,p_request,p_action,p_data); RETURN jsonb_build_object('ok',true);
+END $$;
+REVOKE ALL ON FUNCTION public.ledger_mutate(uuid,text,jsonb) FROM PUBLIC,anon; GRANT EXECUTE ON FUNCTION public.ledger_mutate(uuid,text,jsonb) TO authenticated;
+CREATE FUNCTION public.import_browser(p_data jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+DECLARE b uuid; r jsonb; s jsonb; inv text; day_key date; number_key integer; n text; d numeric;
+BEGIN SELECT id INTO b FROM businesses WHERE owner_id=auth.uid() FOR UPDATE; IF b IS NULL THEN RAISE EXCEPTION 'Sign in required'; END IF; IF EXISTS(SELECT 1 FROM businesses WHERE id=b AND imported_at IS NOT NULL) THEN RETURN jsonb_build_object('ok',true); END IF;
+IF EXISTS(SELECT 1 FROM transactions WHERE business_id=b) OR EXISTS(SELECT 1 FROM products WHERE business_id=b) THEN RAISE EXCEPTION 'Import must finish before creating records'; END IF;
+FOR s IN SELECT value FROM jsonb_array_elements(coalesce(p_data->'stock','[]')) LOOP INSERT INTO products(business_id,name,qty,unit) VALUES(b,lower(trim(s->>'name')),(s->>'qty')::numeric,coalesce(nullif(s->>'unit',''),'pcs')) ON CONFLICT(business_id,name) DO UPDATE SET qty=products.qty+excluded.qty; END LOOP;
+FOR r IN SELECT value FROM jsonb_array_elements(coalesce(p_data->'txs','[]')) LOOP
+IF coalesce((r->>'demo')::boolean,false) THEN CONTINUE; END IF;
+n:=lower(trim(coalesce(r->>'item',''))); d:=coalesce((r->>'stockDelta')::numeric,0);
+IF d<>0 AND NOT EXISTS(SELECT 1 FROM products WHERE business_id=b AND name=n) THEN INSERT INTO products(business_id,name,qty,unit,archived) VALUES(b,n,0,coalesce(nullif(r->>'unit',''),'pcs'),true); END IF;
+INSERT INTO transactions(id,business_id,type,amount,customer,note,date,item,qty,unit,stock_delta) VALUES((r->>'id')::uuid,b,r->>'type',(r->>'amount')::numeric,trim(coalesce(r->>'customer','')),coalesce(r->>'note',''),(r->>'date')::timestamptz,n,(r->>'qty')::numeric,coalesce(nullif(r->>'unit',''),'pcs'),d);
+IF trim(coalesce(r->>'customer',''))<>'' THEN INSERT INTO customers(business_id,name,name_key) VALUES(b,trim(r->>'customer'),lower(trim(r->>'customer'))) ON CONFLICT(business_id,name_key) DO NOTHING; END IF;
+IF r->>'type'='sale' THEN inv:=r->>'invoiceNo'; IF inv IS NULL OR inv !~ '^INV-[0-9]{8}-[0-9]{4,}$' THEN day_key:=(r->>'date')::timestamptz::date; INSERT INTO invoice_counters VALUES(b,day_key,1) ON CONFLICT(business_id,day) DO UPDATE SET last_number=invoice_counters.last_number+1 RETURNING last_number INTO number_key; inv:='INV-'||to_char(day_key,'YYYYMMDD')||'-'||lpad(number_key::text,greatest(4,length(number_key::text)),'0'); ELSE day_key:=to_date(split_part(inv,'-',2),'YYYYMMDD'); number_key:=split_part(inv,'-',3)::integer; INSERT INTO invoice_counters VALUES(b,day_key,number_key) ON CONFLICT(business_id,day) DO UPDATE SET last_number=greatest(invoice_counters.last_number,excluded.last_number); END IF; INSERT INTO invoices VALUES(b,(r->>'id')::uuid,inv); END IF;
+INSERT INTO audit_logs(business_id,request_id,action,details) VALUES(b,(r->>'id')::uuid,'import_entry',r);
+IF d<>0 THEN INSERT INTO stock_movements(business_id,request_id,item,delta,reason) VALUES(b,(r->>'id')::uuid,n,d,'import_historical'); END IF;
+END LOOP;
+FOR n,s IN SELECT key,value FROM jsonb_each(coalesce(p_data->'phones','{}')) LOOP INSERT INTO customers(business_id,name,name_key,whatsapp_number) VALUES(b,n,lower(trim(n)),s#>>'{}') ON CONFLICT(business_id,name_key) DO UPDATE SET whatsapp_number=excluded.whatsapp_number; END LOOP;
+UPDATE businesses SET shop_name=coalesce(nullif(trim(p_data->'settings'->>'shopName'),''),'My Shop'),upi_id=coalesce(p_data->'settings'->>'upiId',''),owner_phone=coalesce(p_data->'settings'->>'ownerPhone',''),imported_at=now() WHERE id=b;
+INSERT INTO audit_logs(business_id,request_id,action,details) VALUES(b,gen_random_uuid(),'import_complete',jsonb_build_object('entries',jsonb_array_length(coalesce(p_data->'txs','[]')))); RETURN jsonb_build_object('ok',true);
+END $$; REVOKE ALL ON FUNCTION public.import_browser(jsonb) FROM PUBLIC,anon; GRANT EXECUTE ON FUNCTION public.import_browser(jsonb) TO authenticated;

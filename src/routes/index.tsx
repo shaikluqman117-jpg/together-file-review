@@ -2,9 +2,12 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Trash2, FileText, Share2, Sparkles, Printer, Volume2, Package, Plus, Minus, BookOpen, MessageCircle, X } from "lucide-react";
 import { parseTranscript, balances, TYPE_LABEL, inr, readBack, type TxType, type ParsedTx } from "@/lib/parser";
-import { useTransactions, nextInvoiceNo, useStock, adjustStock, useSettings, usePhones, type Tx } from "@/lib/store";
+import { type Tx } from "@/lib/store";
 import { customerHistory, detectCommand, reminderMessage, upiLink, waNumber } from "@/lib/ledger";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useBusiness } from "@/lib/business-context";
+import { PhoneAccount } from "@/components/phone-account";
+import { Button } from "@/components/ui/button";
 import { VOICE_LANGUAGES, recognitionLocale, type VoiceLanguage } from "@/lib/voice-languages";
 
 export const Route = createFileRoute("/")({
@@ -24,17 +27,18 @@ export const Route = createFileRoute("/")({
 const TYPES: TxType[] = ["sale", "expense", "credit_given", "repayment", "stock_in"];
 
 function Index() {
-  const { txs, save } = useTransactions();
+  const { txs, stock, settings, phones, mutate, busy, error, ready, user, imported, refresh, demo } = useBusiness();
+  const [settingsDraft, setSettingsDraft] = useState(settings);
+  const [phoneDraft, setPhoneDraft] = useState<Record<string,string>>({});
+  useEffect(() => setSettingsDraft(settings), [settings]);
+  const canSave = Boolean(user && imported && ready && !busy);
   const [lang, setLang] = useState<VoiceLanguage>("en-IN");
   const [listening, setListening] = useState(false);
   const [text, setText] = useState("");
   const [review, setReview] = useState<ParsedTx | null>(null);
   const [invoice, setInvoice] = useState<Tx | null>(null);
   const recRef = useRef<any>(null);
-  const { stock, saveStock } = useStock();
   const [micError, setMicError] = useState("");
-  const [settings, saveSettings] = useSettings();
-  const [phones, savePhones] = usePhones();
   const [ledgerOf, setLedgerOf] = useState<string | null>(null);
   const [payAmt, setPayAmt] = useState("");
   const [newItem, setNewItem] = useState({ name: "", qty: "", unit: "kg" });
@@ -48,8 +52,8 @@ function Index() {
   };
 
   const findCustomer = (name: string) => {
-    const k = name.toLowerCase();
-    return txs.find((t) => t.customer.toLowerCase() === k)?.customer ?? null;
+    const k = name.trim().toLowerCase();
+    return txs.find((t) => t.customer.trim().toLowerCase() === k)?.customer ?? null;
   };
 
   const sendReminder = (name: string) => {
@@ -122,30 +126,18 @@ function Index() {
   const sum = (ty: TxType) => txs.filter((t) => t.type === ty).reduce((a, t) => a + t.amount, 0);
   const owed = [...balances(txs)].filter(([, v]) => v > 0);
 
-  const confirm = () => {
-    if (!review?.type) return;
-    const qtyOnly = review.type === "stock_in";
-    if (!qtyOnly && !review.amount) return;
-    if (review.item && review.qty) {
-      const d = review.type === "stock_in" ? review.qty : review.type === "sale" || review.type === "credit_given" ? -review.qty : 0;
-      if (d) saveStock(adjustStock(stock, review.item, d, review.unit || "pcs"));
-    }
-    const tx: Tx = {
-      id: crypto.randomUUID(), type: review.type, amount: review.amount ?? 0,
-      customer: review.customer.trim(), note: review.note, date: new Date().toISOString(),
-      invoiceNo: review.type === "sale" ? nextInvoiceNo(txs) : undefined,
-    } as Tx;
-    save([tx, ...txs]); setReview(null); setText(""); speak("Saved");
+  const confirm = async () => {
+    if (!review?.type || busy) return;
+    const ok = await mutate("entry", { type: review.type, amount: review.amount ?? 0,
+      customer: review.customer.trim(), note: review.note, item: review.item.trim(), qty: review.qty, unit: review.unit || "pcs" });
+    if (ok) { setReview(null); setText(""); speak("Saved"); }
   };
 
-  const loadDemo = () => {
-    const d = new Date().toISOString();
-    const demo: Tx[] = [
-      { id: crypto.randomUUID(), type: "sale", amount: 450, customer: "Ravi", note: "[DEMO] Ravi bought rice and dal", date: d, demo: true, invoiceNo: "INV-DEMO-0001" },
-      { id: crypto.randomUUID(), type: "credit_given", amount: 800, customer: "Raghul", note: "[DEMO] Raghul took groceries on credit", date: d, demo: true },
-      { id: crypto.randomUUID(), type: "expense", amount: 300, customer: "", note: "[DEMO] Paid electricity bill", date: d, demo: true },
-    ];
-    save([...demo, ...txs]);
+  const addStock = async () => {
+    const q = Number(newItem.qty);
+    if (!newItem.name.trim() || !Number.isFinite(q) || q <= 0) return;
+    if (await mutate("stock", { name:newItem.name, delta:q, unit:newItem.unit }))
+      setNewItem({ name:"", qty:"", unit:newItem.unit });
   };
 
   const share = (t: Tx) => {
@@ -176,6 +168,10 @@ function Index() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-8 px-4 py-8">
+        <PhoneAccount />
+        {!user && txs.some(t=>!t.demo) && <p className="text-sm text-muted-foreground">Your previous records are still on this device. Sign in to import them safely.</p>}
+        {user && !imported && <p className="text-sm text-muted-foreground">{ready ? "Browser records have not been imported yet." : "Importing and loading your shop…"}</p>}
+        {error && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive p-3 text-sm text-destructive"><p className="min-w-0 flex-1">{error}</p><Button variant="outline" disabled={busy} onClick={()=>void refresh()}>Retry connection / import</Button></div>}
         <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {[["Sales", sum("sale")], ["Expenses", sum("expense")], ["Credit out", sum("credit_given") - sum("repayment")], ["Net cash", sum("sale") + sum("repayment") - sum("expense")]].map(([l, v]) => (
             <div key={l as string} className="rounded-xl border border-border bg-card p-4">
@@ -202,7 +198,7 @@ function Index() {
             <button disabled={!text.trim()} onClick={() => openReview(text)}
               className="rounded-lg bg-primary px-5 py-2 font-medium text-primary-foreground disabled:opacity-40">Review entry</button>
             {txs.length === 0 && (
-              <button onClick={loadDemo} className="inline-flex items-center gap-1 rounded-lg border border-border px-4 py-2 text-sm">
+              <button onClick={demo} className="inline-flex items-center gap-1 rounded-lg border border-border px-4 py-2 text-sm">
                 <Sparkles className="h-4 w-4" /> Try demo data
               </button>
             )}
@@ -248,8 +244,8 @@ function Index() {
               </label>
             </div>
             <div className="mt-4 flex gap-2">
-              <button disabled={!review.type || (review.type !== "stock_in" && !review.amount) || (review.type === "stock_in" && (!review.item || !review.qty))} onClick={confirm}
-                className="rounded-lg bg-primary px-5 py-2 font-medium text-primary-foreground disabled:opacity-40">Confirm & Save</button>
+              <button disabled={!canSave || !review.type || (review.type !== "stock_in" && !review.amount) || (review.type === "stock_in" && (!review.item || !review.qty))} onClick={confirm}
+                className="rounded-lg bg-primary px-5 py-2 font-medium text-primary-foreground disabled:opacity-40">{busy ? "Saving…" : "Confirm & Save"}</button>
               <button onClick={() => setReview(null)} className="rounded-lg border border-border px-4 py-2">Cancel</button>
             </div>
           </section>
@@ -269,7 +265,7 @@ function Index() {
                     <div className="flex shrink-0 items-center gap-2">
                       <span className={`font-semibold ${t.type === "expense" ? "text-destructive" : ""}`}>{inr(t.amount)}</span>
                       {t.invoiceNo && <button aria-label="Invoice" onClick={() => setInvoice(t)}><FileText className="h-4 w-4" /></button>}
-                      <button aria-label="Delete" onClick={() => save(txs.filter((x) => x.id !== t.id))}><Trash2 className="h-4 w-4 text-muted-foreground" /></button>
+                      <button aria-label="Delete" disabled={busy || (!t.demo && !canSave)} onClick={() => void mutate("delete", {id:t.id})}><Trash2 className="h-4 w-4 text-muted-foreground" /></button>
                     </div>
                   </li>
                 ))}
@@ -296,11 +292,11 @@ function Index() {
           <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold"><Package className="h-5 w-5" />Stock list</h2>
           <p className="mb-3 text-sm text-muted-foreground">Say “Add 10 kg rice to stock” or “How much rice left”. Sales reduce stock automatically.</p>
           <form className="mb-3 grid grid-cols-[minmax(0,1fr)_5rem_5rem_auto] gap-2"
-            onSubmit={(e) => { e.preventDefault(); const q = Number(newItem.qty); if (!newItem.name.trim() || !q) return; saveStock(adjustStock(stock, newItem.name, q, newItem.unit)); setNewItem({ name: "", qty: "", unit: newItem.unit }); }}>
+            onSubmit={(e) => { e.preventDefault(); void addStock(); }}>
             <input aria-label="Item name" placeholder="Item (e.g. rice)" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} className="min-w-0 rounded-lg border border-input bg-background p-2" />
             <input aria-label="Quantity" type="number" placeholder="Qty" value={newItem.qty} onChange={(e) => setNewItem({ ...newItem, qty: e.target.value })} className="rounded-lg border border-input bg-background p-2" />
             <input aria-label="Unit" value={newItem.unit} onChange={(e) => setNewItem({ ...newItem, unit: e.target.value })} className="rounded-lg border border-input bg-background p-2" />
-            <button className="rounded-lg bg-primary px-3 text-primary-foreground">Add</button>
+            <button disabled={!canSave} className="rounded-lg bg-primary px-3 text-primary-foreground">Add</button>
           </form>
           {stock.length === 0 ? <p className="text-sm text-muted-foreground">No stock yet.</p> : (
             <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -311,9 +307,9 @@ function Index() {
                     <p className={`text-sm ${it.qty <= 5 ? "text-destructive" : "text-muted-foreground"}`}>{it.qty} {it.unit}{it.qty <= 5 && " · low stock"}</p>
                   </div>
                   <div className="flex shrink-0 gap-1">
-                    <button aria-label={`Less ${it.name}`} onClick={() => saveStock(adjustStock(stock, it.name, -1, it.unit))} className="rounded border border-border p-1"><Minus className="h-4 w-4" /></button>
-                    <button aria-label={`More ${it.name}`} onClick={() => saveStock(adjustStock(stock, it.name, 1, it.unit))} className="rounded border border-border p-1"><Plus className="h-4 w-4" /></button>
-                    <button aria-label={`Remove ${it.name}`} onClick={() => saveStock(stock.filter((x) => x.name !== it.name))} className="rounded p-1"><Trash2 className="h-4 w-4 text-muted-foreground" /></button>
+                    <button aria-label={`Less ${it.name}`} disabled={!canSave} onClick={() => void mutate("stock", {name:it.name,delta:-1,unit:it.unit})} className="rounded border border-border p-1"><Minus className="h-4 w-4" /></button>
+                    <button aria-label={`More ${it.name}`} disabled={!canSave} onClick={() => void mutate("stock", {name:it.name,delta:1,unit:it.unit})} className="rounded border border-border p-1"><Plus className="h-4 w-4" /></button>
+                    <button aria-label={`Remove ${it.name}`} disabled={!canSave} onClick={() => void mutate("remove_stock", {name:it.name})} className="rounded p-1"><Trash2 className="h-4 w-4 text-muted-foreground" /></button>
                   </div>
                 </li>
               ))}
@@ -324,22 +320,27 @@ function Index() {
           <h2 className="mb-3 font-display text-lg font-bold">Shop details for reminders</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm">Shop name
-              <input value={settings.shopName} onChange={(e) => saveSettings({ ...settings, shopName: e.target.value })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+              <input value={settingsDraft.shopName} onChange={(e) => setSettingsDraft({ ...settingsDraft, shopName: e.target.value })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
             </label>
             <label className="text-sm">Your UPI ID
-              <input placeholder="e.g. myshop@okaxis" value={settings.upiId} onChange={(e) => saveSettings({ ...settings, upiId: e.target.value.trim() })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+              <input placeholder="e.g. myshop@okaxis" value={settingsDraft.upiId} onChange={(e) => setSettingsDraft({ ...settingsDraft, upiId: e.target.value.trim() })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+            </label>
+            <label className="text-sm">Owner phone
+              <input type="tel" value={settingsDraft.ownerPhone ?? ""} onChange={e=>setSettingsDraft({...settingsDraft,ownerPhone:e.target.value})} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
             </label>
           </div>
+          <Button className="mt-3" disabled={!canSave || !settingsDraft.shopName.trim()} onClick={()=>void mutate("settings",{...settingsDraft})}>Save shop details</Button>
         </section>
       </main>
 
       {ledgerOf && (() => {
         const h = customerHistory(txs, ledgerOf);
         const key = ledgerOf.toLowerCase();
-        const recordPay = () => {
-          const a = Number(payAmt); if (!a) return;
-          save([{ id: crypto.randomUUID(), type: "repayment", amount: a, customer: ledgerOf, note: `${ledgerOf} paid back ${a} rupees`, date: new Date().toISOString() }, ...txs]);
-          setPayAmt(""); speak(`Saved ${a} rupees from ${ledgerOf}`);
+        const recordPay = async () => {
+          const a = Number(payAmt); if (!Number.isFinite(a) || a <= 0 || busy) return;
+          if (await mutate("entry",{type:"repayment",amount:a,customer:ledgerOf,note:`${ledgerOf} paid back ${a} rupees`})) {
+            setPayAmt(""); speak(`Saved ${a} rupees from ${ledgerOf}`);
+          }
         };
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 p-4" onClick={() => setLedgerOf(null)}>
@@ -352,8 +353,9 @@ function Index() {
                 <button aria-label="Close ledger" onClick={() => setLedgerOf(null)}><X className="h-5 w-5" /></button>
               </div>
               <label className="mt-4 block text-sm">WhatsApp number
-                <input type="tel" placeholder="10-digit mobile" value={phones[key] ?? ""} onChange={(e) => savePhones({ ...phones, [key]: e.target.value })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
+                <input type="tel" placeholder="10-digit mobile" value={phoneDraft[key] ?? phones[key] ?? ""} onChange={(e) => setPhoneDraft({ ...phoneDraft, [key]: e.target.value })} className="mt-1 w-full rounded-lg border border-input bg-background p-2" />
               </label>
+              <Button className="mt-2" variant="outline" disabled={!canSave} onClick={async()=>{if(await mutate("phone",{name:ledgerOf,phone:phoneDraft[key] ?? phones[key] ?? ""})) setPhoneDraft(current=>{const next={...current};delete next[key];return next;});}}>Save WhatsApp number</Button>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button disabled={h.balance <= 0 || !phones[key]} onClick={() => sendReminder(ledgerOf)} className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-40"><MessageCircle className="h-4 w-4" />WhatsApp reminder</button>
                 {settings.upiId && h.balance > 0 && <a href={upiLink(settings.upiId, settings.shopName, h.balance)} className="rounded-lg border border-border px-3 py-2 text-sm">UPI pay link</a>}
@@ -361,7 +363,7 @@ function Index() {
               {!settings.upiId && <p className="mt-2 text-xs text-muted-foreground">Add your UPI ID in “Shop details” to include a pay link.</p>}
               <div className="mt-3 flex gap-2">
                 <input type="number" aria-label="Payment received" placeholder="Payment received ₹" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-input bg-background p-2" />
-                <button onClick={recordPay} className="rounded-lg border border-border px-3 text-sm">Record payment</button>
+                <button disabled={!canSave || Number(payAmt)<=0} onClick={recordPay} className="rounded-lg border border-border px-3 text-sm">Record payment</button>
               </div>
               <h4 className="mt-5 font-medium">History</h4>
               <ul className="mt-2 divide-y divide-border rounded-lg border border-border text-sm">

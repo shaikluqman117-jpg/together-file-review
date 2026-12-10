@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796922532981,
+      "tag": "0000_business_ledger_phase_one",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796922680436,
+      "tag": "0001_safe_stock_decrements",
+      "breakpoints": true
+    }
+  ]
+}

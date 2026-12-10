@@ -10,6 +10,9 @@ export interface Tx {
   date: string;
   invoiceNo?: string;
   demo?: boolean;
+  item?: string;
+  qty?: number | null;
+  unit?: string;
 }
 
 const KEY = "voice-vyapar-txs";
@@ -25,7 +28,10 @@ export function useTransactions() {
 
 export function nextInvoiceNo(txs: Tx[]) {
   const d = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-  const n = txs.filter((t) => t.invoiceNo?.includes(d)).length + 1;
+  const n = Math.max(0, ...txs.map((t) => {
+    const prefix = `INV-${d}-`;
+    return t.invoiceNo?.startsWith(prefix) ? Number(t.invoiceNo.slice(prefix.length)) || 0 : 0;
+  })) + 1;
   return `INV-${d}-${String(n).padStart(4, "0")}`;
 }
 
@@ -59,7 +65,7 @@ function useLocal<T>(key: string, init: T) {
   return [v, save] as const;
 }
 
-export interface ShopSettings { shopName: string; upiId: string }
+export interface ShopSettings { shopName: string; upiId: string; ownerPhone?: string }
 export const useSettings = () => useLocal<ShopSettings>("voice-vyapar-settings", { shopName: "My Shop", upiId: "" });
 /** Customer name (lowercase) → phone number. */
 export const usePhones = () => useLocal<Record<string, string>>("voice-vyapar-phones", {});

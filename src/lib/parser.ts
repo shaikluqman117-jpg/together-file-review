@@ -80,10 +80,15 @@ export function parseTranscript(transcript: string): ParsedTx {
 /** Outstanding credit per customer = credit given − repayments. */
 export function balances(txs: { type: TxType; amount: number; customer: string }[]) {
   const map = new Map<string, number>();
+  const names = new Map<string, string>();
   for (const t of txs) {
-    if (!t.customer) continue;
+    const name = t.customer.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    const display = names.get(key) ?? name;
+    names.set(key, display);
     const d = t.type === "credit_given" ? t.amount : t.type === "repayment" ? -t.amount : 0;
-    map.set(t.customer, (map.get(t.customer) ?? 0) + d);
+    map.set(display, (map.get(display) ?? 0) + d);
   }
   return map;
 }
