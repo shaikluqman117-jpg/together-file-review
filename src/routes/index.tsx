@@ -42,6 +42,11 @@ function Index() {
   const [ledgerOf, setLedgerOf] = useState<string | null>(null);
   const [payAmt, setPayAmt] = useState("");
   const [newItem, setNewItem] = useState({ name: "", qty: "", unit: "kg" });
+  useEffect(() => {
+    setText(""); setReview(null); setInvoice(null); setLedgerOf(null); setPayAmt(""); setPhoneDraft({});
+    recRef.current?.abort?.(); setListening(false);
+    if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+  }, [user?.id]);
 
   const speak = (msg: string) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;

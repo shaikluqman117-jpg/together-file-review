@@ -47,9 +47,11 @@ export function BusinessProvider({children}:{children:ReactNode}) {
       const businessId=ensured.data;
       const profile=await supabase.from('businesses').select('*').eq('id',businessId).single(); if(profile.error) throw profile.error;
       if(!profile.data.imported_at) {
-        const legacy=prepareImport(readLegacy());
+        const importedOwner=localStorage.getItem('voice-vyapar-imported-owner');
+        const legacy=prepareImport(importedOwner && importedOwner!==current.id ? {...EMPTY,txs:[],stock:[]} : readLegacy());
         const importedResult=await supabase.rpc('import_browser',{p_data:legacy as unknown as Json});
         if(importedResult.error) throw new Error(`Browser import did not finish: ${importedResult.error.message}. Original records are still on this device. Retry after correcting the records.`);
+        localStorage.setItem('voice-vyapar-imported-owner',current.id);
       }
       const [txs,products,customers,invoices,latest]=await Promise.all([allRows('transactions',businessId),allRows('products',businessId),allRows('customers',businessId),allRows('invoices',businessId),supabase.from('businesses').select('*').eq('id',businessId).single()]);
       if(latest.error) throw latest.error;
@@ -63,7 +65,10 @@ export function BusinessProvider({children}:{children:ReactNode}) {
     let alive=true;
     const transition=(next:User|null)=> {
       if(!alive) return; epoch.current++; userRef.current=next; setUser(next); setImported(false); setRecords(EMPTY); setDemos([]); pending.current=null; lock.current=false;setBusy(false);
-      try {setRecords(readLegacy());} catch(e) {setError(errorText(e));}
+      try {
+        const owner=localStorage.getItem('voice-vyapar-imported-owner');
+        if(!owner || next?.id===owner) setRecords(readLegacy());
+      } catch(e) {setError(errorText(e));}
       if(next) void refresh(); else setReady(true);
     };
     // One identity listener; Auth server validation owns the initial session check.

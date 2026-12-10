@@ -30,3 +30,9 @@ use the editor.
 <!-- LOVABLE:END -->
 
 - Keep voice-language options and browser recognition locales in `src/lib/voice-languages.ts`; Hinglish needs a distinct choice mapped to a supported browser locale.
+- Keep one BusinessProvider around the single-page experience; it owns identity transitions, confirmed account records and cache teardown so existing workflows share consistent data.
+- Financial writes use owner-verified, business-row-locked database functions rather than direct table writes; this makes entries, stock movements, invoices and audit records atomic and serializes duplicate requests.
+- Give authenticated callers read-only table grants and owner-scoped RLS; authenticated SECURITY DEFINER functions are intentional and must verify auth.uid(), fix search_path and forbid anonymous execution.
+- Import current legacy stock once without replaying historical entries, retain original browser records, and bind the successful device import to its account so another account cannot reimport them.
+- Keep demo entries in memory, separate from financial records; production records and invoice counters must never depend on localStorage.
+- Keep live financial regression tests outside routes and run them with temporary authenticated test credentials only; do not persist credentials in project files.
