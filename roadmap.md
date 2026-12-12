@@ -6,3 +6,9 @@
 - [x] Verify financial flows, import, isolation, failures and preserved sharing using temporary accounts.
 - [ ] Real SMS delivery (requires provider configuration by owner).
 - [ ] Real microphone verification (requires user's device).
+
+# Additional account sign-in
+- [ ] Settle whether extra personal profile details are needed (awaiting user answer).
+- [ ] Add email sign-up/sign-in and password recovery while preserving phone OTP.
+- [ ] Enable Google and Lovable sign-in and connect account state to existing shop workflows.
+- [ ] Test account flows and existing regressions.
